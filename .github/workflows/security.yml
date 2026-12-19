@@ -1,0 +1,18 @@
+# Purpose: wires this repo into the shared security scans (gitleaks, Semgrep, Trivy).
+# Source of truth: https://github.com/EKIN-AI/ci-workflows
+name: security
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 3 * * 1" # weekly rescan for newly published CVEs
+permissions:
+  contents: read
+concurrency:
+  group: security-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  scans:
+    uses: EKIN-AI/ci-workflows/.github/workflows/security-scans.yml@v1
