@@ -1,0 +1,14 @@
+# Purpose: merge gate - passes only when the PR's head commit has a `claude-review`
+# Task issue closed as completed, recorded by the local claude-review step
+# (scripts/ci/claude-review-status.sh). Also sets the `claude-review` status.
+# Source of truth: https://github.com/EKIN-AI/ci-workflows
+name: review-gate
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions:
+  issues: read
+  statuses: write
+jobs:
+  gate:
+    uses: EKIN-AI/ci-workflows/.github/workflows/review-gate.yml@v1
