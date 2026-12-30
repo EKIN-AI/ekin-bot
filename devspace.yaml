@@ -32,6 +32,8 @@ commands:
         echo "  $u $(k -n ekin exec deploy/ekin-dev -- sh -c 'head -c 16384 /dev/zero | curl -sS -o /dev/null --max-time 20 -w "http %{http_code} in %{time_total}s" --data-binary @- "$1"' sh "$u" 2>&1)"
       done
       echo "ekin-bot image on the node: $(docker exec $node crictl images | grep -c 'library/ekin-bot ')"
+      echo "from inside the ekin-bot pod, 16 KB of zeros sent:"
+      k -n shared exec deploy/ekin-bot -c orchestrator -- node -e 'for (const u of ["https://api.telegram.org/", "https://api.github.com/"]) fetch(u, {method: "POST", body: Buffer.alloc(16384), redirect: "manual", signal: AbortSignal.timeout(20000)}).then(r => console.log("  " + u + " http " + r.status)).catch(e => console.log("  " + u + " FAILED " + e.name))'
   manifest:
     description: "what bringing the live deployment to deployment.yaml would change (server dry run); -- --apply does it and waits for the pod; -- --undo goes back to the previous revision"
     command: |-
