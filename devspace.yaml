@@ -1,0 +1,54 @@
+# ekin-bot on the existing kind cluster (namespace shared). Every cluster step is a
+# `devspace run` command from here; the image ekin-bot:latest is built and loaded separately.
+# Commands:
+#   status                  read-only: pod, restarts, log activity (counts only), network MTUs
+#   manifest [-- --apply]   show what deployment.yaml would change (server dry run), or apply it
+version: v2beta1
+name: ekin-bot
+
+vars:
+  KIND_CLUSTER:
+    source: env
+    default: antigravity
+
+commands:
+  status:
+    description: "read-only: the ekin-bot pod, how much it logged lately (no log text), and the MTU of the node, of the CNI config and of pods with and without the fix"
+    command: |-
+      k() { kubectl --context kind-${KIND_CLUSTER} "$@"; }
+      k -n shared get pods -l app=ekin-bot -o wide
+      k -n shared get deploy ekin-bot -o json | jq -r '.spec.template.spec | "init: \([.initContainers // [] | .[] | "\(.name) \(.securityContext // {} | tojson)"] | join(", "))", "strategy image: \(.containers[0].image) \(.containers[0].imagePullPolicy)"'
+      for w in 1h 24h; do echo "log lines in the last $w: $(k -n shared logs deploy/ekin-bot -c orchestrator --since=$w 2>/dev/null | wc -l)"; done
+      echo "last log line at: $(k -n shared logs deploy/ekin-bot -c orchestrator --tail=1 --timestamps 2>/dev/null | cut -d' ' -f1)"
+      echo "error lines in all logs: $(k -n shared logs deploy/ekin-bot -c orchestrator 2>/dev/null | grep -ciE 'error|ETIMEDOUT|ECONNRESET')"
+      node=${KIND_CLUSTER}-control-plane
+      echo "node eth0 MTU: $(docker exec $node cat /sys/class/net/eth0/mtu)"
+      echo "CNI config MTU: $(docker exec $node sh -c 'grep -ho "\"mtu\": *[0-9]*" /etc/cni/net.d/*.conflist | head -1')"
+      echo "host MTUs:"; ip -o link show | awk '$2 !~ /^(veth|lo)/ {for(i=1;i<=NF;i++) if($i=="mtu") print "  "$2" "$(i+1)}'
+      echo "ekin-bot pod eth0 MTU (with fix-mtu): $(k -n shared exec deploy/ekin-bot -c orchestrator -- cat /sys/class/net/eth0/mtu)"
+      echo "another pod's eth0 MTU (no fix): $(k -n ekin exec deploy/ekin-dev -- cat /sys/class/net/eth0/mtu)"
+      echo "full-size packets from a pod at the default MTU (the ekin toolbox), 16 KB of zeros sent, any HTTP status means they arrived:"
+      for u in https://api.telegram.org/ https://api.github.com/; do
+        echo "  $u $(k -n ekin exec deploy/ekin-dev -- sh -c 'head -c 16384 /dev/zero | curl -sS -o /dev/null --max-time 20 -w "http %{http_code} in %{time_total}s" --data-binary @- "$1"' sh "$u" 2>&1)"
+      done
+      echo "ekin-bot image on the node: $(docker exec $node crictl images | grep -c 'library/ekin-bot ')"
+  manifest:
+    description: "what bringing the live deployment to deployment.yaml would change (server dry run); -- --apply does it and waits for the pod; -- --undo goes back to the previous revision"
+    command: |-
+      [ "${1:-}" = "--" ] && shift
+      k() { kubectl --context kind-${KIND_CLUSTER} "$@"; }
+      mode="${1:---diff}"; case "$mode" in --diff|--apply|--undo) ;; *) echo "usage: devspace run manifest [-- --diff|--apply|--undo]" >&2; exit 2 ;; esac
+      if [ "$mode" = --undo ]; then k -n shared rollout undo deploy/ekin-bot && k -n shared rollout status deploy/ekin-bot --timeout=300s; exit; fi
+      # The live object may not carry apply's record of earlier fields, so apply alone would keep an init step that left the file.
+      drop=; grep -q 'initContainers:' deployment.yaml || drop=yes
+      if [ "$mode" = --diff ]; then
+        echo "== apply would change:"; k diff -f deployment.yaml | grep -E '^[+-] ' | sed -E 's/(value:).*/\1 <hidden>/'
+        if [ -n "$drop" ]; then
+          echo "== init containers live now: $(k -n shared get deploy ekin-bot -o jsonpath='{.spec.template.spec.initContainers[*].name}')"
+          echo "== init containers after removal (dry run): $(k -n shared patch deploy ekin-bot --type merge -p '{"spec":{"template":{"spec":{"initContainers":null}}}}' --dry-run=server -o jsonpath='{.spec.template.spec.initContainers[*].name}')"
+        fi
+        exit 0
+      fi
+      k apply -f deployment.yaml || exit 1
+      [ -z "$drop" ] || k -n shared patch deploy ekin-bot --type merge -p '{"spec":{"template":{"spec":{"initContainers":null}}}}' || exit 1
+      k -n shared rollout status deploy/ekin-bot --timeout=300s

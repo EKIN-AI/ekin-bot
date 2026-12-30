@@ -14,12 +14,6 @@ spec:
       labels:
         app: ekin-bot
     spec:
-      initContainers:
-      - name: fix-mtu
-        image: alpine
-        command: ["sh", "-c", "ip link set dev eth0 mtu 1400"]
-        securityContext:
-          privileged: true
       containers:
       - name: orchestrator
         image: ekin-bot:latest
