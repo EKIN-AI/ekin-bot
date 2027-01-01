@@ -54,3 +54,8 @@ commands:
       k apply -f deployment.yaml || exit 1
       [ -z "$drop" ] || k -n shared patch deploy ekin-bot --type merge -p '{"spec":{"template":{"spec":{"initContainers":null}}}}' || exit 1
       k -n shared rollout status deploy/ekin-bot --timeout=300s
+  users:
+    description: "read-only: every workload in the cluster that reads the Secret telegram-bot-secret (names only, no values)"
+    command: |-
+      kubectl --context kind-${KIND_CLUSTER} get deploy,statefulset,daemonset,cronjob -A -o json \
+        | jq -r '.items[] | select([.. | objects | (.secretKeyRef.name?, .secretRef.name?, .secretName?)] | index("telegram-bot-secret")) | "\(.kind) \(.metadata.namespace)/\(.metadata.name)"'
