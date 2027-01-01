@@ -59,3 +59,27 @@ commands:
     command: |-
       kubectl --context kind-${KIND_CLUSTER} get deploy,statefulset,daemonset,cronjob -A -o json \
         | jq -r '.items[] | select([.. | objects | (.secretKeyRef.name?, .secretRef.name?, .secretName?)] | index("telegram-bot-secret")) | "\(.kind) \(.metadata.namespace)/\(.metadata.name)"'
+  remove-check:
+    description: "read-only: what depends on deploy/ekin-bot, and whether this repo and the machine can recreate it"
+    command: |-
+      k() { kubectl --context kind-${KIND_CLUSTER} "$@"; }
+      echo "== services, routes, autoscalers, disruption budgets in shared that name ekin-bot"
+      k -n shared get svc,httproute,hpa,pdb,networkpolicy,ingress -o json 2>/dev/null | jq -r '.items[] | select(tostring | test("ekin-bot")) | "\(.kind)/\(.metadata.name)"'
+      echo "== volumes of the pod"; k -n shared get deploy ekin-bot -o json | jq -c '.spec.template.spec.volumes // []'
+      echo "== other workloads anywhere that mention ekin-bot"
+      k get deploy,statefulset,daemonset,cronjob -A -o json | jq -r '.items[] | select(.metadata.name != "ekin-bot") | select(.spec | tostring | test("ekin-bot")) | "\(.kind) \(.metadata.namespace)/\(.metadata.name)"'
+      echo "== keys present in Secret telegram-bot-secret (names only)"; k -n shared get secret telegram-bot-secret -o go-template='{{range $name, $_ := .data}}{{$name}}{{"\n"}}{{end}}'
+      echo "== recreate from deployment.yaml (server dry run under another name)"
+      sed 's/^  name: ekin-bot$/  name: ekin-bot-dryrun/' deployment.yaml | k create --dry-run=server -f -
+      echo "== image on the node: $(docker exec ${KIND_CLUSTER}-control-plane crictl images | grep -c 'library/ekin-bot ')  on the laptop's docker: $(docker image ls -q ekin-bot:latest | grep -c .)"
+  remove:
+    description: "save the ekin-bot image to ~/ekin-bot-image.tar (it exists only on the kind node), then delete only deploy/ekin-bot in shared; the Secret stays"
+    command: |-
+      f="$HOME/ekin-bot-image.tar"
+      docker exec ${KIND_CLUSTER}-control-plane ctr -n k8s.io images export - docker.io/library/ekin-bot:latest > "$f" && tar -tf "$f" >/dev/null || { echo "image not saved, nothing deleted" >&2; exit 1; }
+      echo "image saved: $f ($(du -h "$f" | cut -f1))"
+      kubectl --context kind-${KIND_CLUSTER} -n shared delete deploy ekin-bot
+  restore:
+    description: "put ekin-bot back: load the saved image into kind and apply deployment.yaml"
+    command: |-
+      kind load image-archive "$HOME/ekin-bot-image.tar" --name ${KIND_CLUSTER} && devspace run manifest -- --apply
